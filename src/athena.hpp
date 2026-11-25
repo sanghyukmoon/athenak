@@ -10,6 +10,7 @@
 
 #include <string>
 #include <cstdint>
+#include <type_traits>
 
 #include <Kokkos_Core.hpp>
 #include <Kokkos_DualView.hpp>
@@ -319,37 +320,37 @@ inline void par_for(const std::string &name, ExeSpace exec_space,
 
 //------------------------------
 // 4D loop using Kokkos 1D Range
-template <typename ExeSpace, typename Function>
+// The 4D and 5D loops accept par_for<std::int64_t> for larger combined counts.
+template <typename IndexType = int, typename ExeSpace, typename Function>
 inline void par_for(const std::string &name, ExeSpace exec_space,
                     const int &nl, const int &nu, const int &kl, const int &ku,
                     const int &jl, const int &ju, const int &il, const int &iu,
                     const Function &function) {
   // compute total number of elements and call Kokkos::parallel_for()
-  const int nn = nu - nl + 1;
-  const int nk = ku - kl + 1;
-  const int nj = ju - jl + 1;
-  const int ni = iu - il + 1;
-  const int nnkji = nn * nk * nj * ni;
-  const int nkji  = nk * nj * ni;
-  const int nji   = nj * ni;
-  Kokkos::parallel_for(name, Kokkos::RangePolicy<ExeSpace>(exec_space, 0, nnkji),
-  KOKKOS_LAMBDA(const int &idx) {
+  const IndexType nn = static_cast<IndexType>(nu) - nl + 1;
+  const IndexType nk = static_cast<IndexType>(ku) - kl + 1;
+  const IndexType nj = static_cast<IndexType>(ju) - jl + 1;
+  const IndexType ni = static_cast<IndexType>(iu) - il + 1;
+  const IndexType nnkji = nn * nk * nj * ni;
+  const IndexType nkji  = nk * nj * ni;
+  const IndexType nji   = nj * ni;
+  using Policy = std::conditional_t<std::is_same_v<IndexType, int>,
+      Kokkos::RangePolicy<ExeSpace>,
+      Kokkos::RangePolicy<ExeSpace, Kokkos::IndexType<IndexType>>>;
+  Kokkos::parallel_for(name, Policy(exec_space, 0, nnkji),
+  KOKKOS_LAMBDA(const IndexType &idx) {
     // compute n,k,j,i indices of thread and call function
-    int n = (idx)/nkji;
-    int k = (idx - n*nkji)/nji;
-    int j = (idx - n*nkji - k*nji)/ni;
-    int i = (idx - n*nkji - k*nji - j*ni) + il;
-    n += nl;
-    k += kl;
-    j += jl;
-    function(n, k, j, i);
+    const IndexType n = idx/nkji;
+    const IndexType k = (idx - n*nkji)/nji;
+    const IndexType j = (idx - n*nkji - k*nji)/ni;
+    const int i = (idx - n*nkji - k*nji - j*ni) + il;
+    function(static_cast<int>(n + nl), static_cast<int>(k + kl),
+             static_cast<int>(j + jl), i);
   });
 }
 
 //------------------------------
 // 5D loop using Kokkos 1D Range
-// par_for(...) retains int indexing; par_for<std::int64_t>(...) supports larger
-// combined iteration counts.
 template <typename IndexType = int, typename ExeSpace, typename Function>
 inline void par_for(const std::string &name, ExeSpace exec_space,
                     const int &ml, const int &mu,

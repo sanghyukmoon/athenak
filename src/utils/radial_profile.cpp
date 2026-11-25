@@ -463,11 +463,10 @@ void RadialProfile::AccumulateShells(
   // END_KOKKOS_LAMBDA
 
   const auto pairs = FindNearbyBlocks(*pack, centers, nbins*dr);
-  // The 64-bit par_for takes five indices. A pair supplies both c and m.
   par_for<std::int64_t>("radial_binning", DevExeSpace(),
-      0, pairs.extent_int(0)-1, 0, 0,
+      0, pairs.extent_int(0)-1,
       indcs.ks, indcs.ke, indcs.js, indcs.je, indcs.is, indcs.ie,
-      KOKKOS_LAMBDA(int p, int, int k, int j, int i) {
+      KOKKOS_LAMBDA(int p, int k, int j, int i) {
     const auto [c, m] = pairs(p);
     const int bin = DumpCellToBin(c, m, k, j, i, -1, -1, -1);
     // Record parent cell information needed for the subsequent subcell correction.
