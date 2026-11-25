@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <vector>
 
 #include "coordinates/coordinates.hpp"
 #include "coordinates/cell_locations.hpp"
@@ -41,6 +42,42 @@ namespace {
 KOKKOS_INLINE_FUNCTION
 int BinIndex(Real r, Real dr) {
   return static_cast<int>(std::floor(r/dr + 0.5));
+}
+
+// Shortest distance from x to the closed interval [lo, hi] in a periodic domain.
+Real PeriodicIntervalDistance(Real x, Real lo, Real hi, Real length) {
+  const auto distance = [=](Real s) { return std::max({lo - s, Real{0}, s - hi}); };
+  return std::min({distance(x), distance(x - length), distance(x + length)});
+}
+
+struct CenterBlock { int center, block; };
+
+DvceArray1D<CenterBlock> FindNearbyBlocks(
+    const MeshBlockPack &pack, const DvceArray1D<const RadialProfileCenter> &centers,
+    Real radius) {
+  const auto host_centers = Kokkos::create_mirror_view_and_copy(HostMemSpace(), centers);
+  const auto &box = pack.pmesh->mesh_size;
+  const Real lx1 = box.x1max - box.x1min;
+  const Real lx2 = box.x2max - box.x2min;
+  const Real lx3 = box.x3max - box.x3min;
+  std::vector<CenterBlock> nearby;
+  for (int c = 0; c < host_centers.extent_int(0); ++c) {
+    const auto &center = host_centers(c);
+    for (int m = 0; m < pack.nmb_thispack; ++m) {
+      const auto &block = pack.pmb->mb_size.h_view(m);
+      const Real dx = PeriodicIntervalDistance(center.x1, block.x1min, block.x1max, lx1);
+      const Real dy = PeriodicIntervalDistance(center.x2, block.x2min, block.x2max, lx2);
+      const Real dz = PeriodicIntervalDistance(center.x3, block.x3min, block.x3max, lx3);
+      // Include parent cells at the outer edge of the subcell-corrected bins.
+      const Real reach = radius + block.dx1;
+      if (dx*dx + dy*dy + dz*dz <= reach*reach) nearby.push_back({c, m});
+    }
+  }
+
+  if (nearby.size() > std::numeric_limits<int>::max()) Fail("too many center-block pairs");
+  DvceArray1D<CenterBlock> pairs("rprof_center_blocks", nearby.size());
+  Kokkos::deep_copy(pairs, HostArray1D<CenterBlock>(nearby.data(), nearby.size()));
+  return pairs;
 }
 
 KOKKOS_INLINE_FUNCTION
@@ -225,7 +262,7 @@ void RadialProfile::AccumulateShells(
   const auto meshblock_sizes = pack->pmb->mb_size.d_view;
   const std::uint64_t ncells = std::uint64_t(indcs.nx1)*indcs.nx2*indcs.nx3;
   const std::uint64_t nmb = pack->nmb_thispack;
-  if (static_cast<std::uint64_t>(ncenter)*nmb*ncells > std::numeric_limits<std::int64_t>::max()) {
+  if (ncenter*nmb > std::numeric_limits<std::int64_t>::max()/ncells) {
     Fail("cell loop overflow");
   }
   const Real dr = dr_;
@@ -425,12 +462,15 @@ void RadialProfile::AccumulateShells(
   };
   // END_KOKKOS_LAMBDA
 
+  const auto pairs = FindNearbyBlocks(*pack, centers, nbins*dr);
+  // The 64-bit par_for takes five indices. A pair supplies both c and m.
   par_for<std::int64_t>("radial_binning", DevExeSpace(),
-      0, static_cast<int>(ncenter)-1, 0, static_cast<int>(nmb)-1,
+      0, pairs.extent_int(0)-1, 0, 0,
       indcs.ks, indcs.ke, indcs.js, indcs.je, indcs.is, indcs.ie,
-      KOKKOS_LAMBDA(int c, int m, int k, int j, int i) {
+      KOKKOS_LAMBDA(int p, int, int k, int j, int i) {
+    const auto [c, m] = pairs(p);
     const int bin = DumpCellToBin(c, m, k, j, i, -1, -1, -1);
-    // Record parent cell information needed for the subsequent subcell corection.
+    // Record parent cell information needed for the subsequent subcell correction.
     if (nbins_subcell_corrected > 0 && bin <= nbins_subcell_corrected) {
       const int idx = Kokkos::atomic_fetch_add(&parent_count.view_device()(), 1);
       subcell_parents(idx) = {c, m, k, j, i};
