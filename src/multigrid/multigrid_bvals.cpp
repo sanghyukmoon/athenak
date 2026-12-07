@@ -1064,8 +1064,11 @@ void MultigridBoundaryValues::ClassifyMGExchanges() {
     MGLevelExchange &x = mg_lex_[lev];
     const int shift = nlevel - 1 - lev;
     const bool skip_fc = ((pmy_mg->GetSize() >> shift) < 2);
-    // a send region wider than the interior would read ghosts that other teams write
-    x.direct = direct_copy_ && ((nxmin >> shift) >= ngh);
+    const int block_width = nxmin >> shift;
+    // A send to a finer neighbor uses half a face plus the ghost-cell width.
+    // Buffer this level if the send could read ghost cells another team is writing.
+    const int interior_width = pmy_pack->pmesh->multilevel ? block_width/2 : block_width;
+    x.direct = direct_copy_ && interior_width >= ngh;
     x.self_off = DvceArray1D<int>("mg_self_off", std::max(1, nmb*nnghbr));
     auto off_h = Kokkos::create_mirror_view(x.self_off);
     std::size_t tot = 0;

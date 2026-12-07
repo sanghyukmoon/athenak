@@ -606,8 +606,8 @@ class MultigridBoundaryValues : public MeshBoundaryValuesCC {
   // buffers and the host index tables by value (~166 kB), far over CUDA's 4 kB kernel
   // argument limit, so Kokkos copied the closure to the device at every launch. They now
   // capture device views only: mg_idx_d_ holds the per-level indices, same-level pairs on
-  // this rank are copied directly into the receiver's ghosts (when the send region stays
-  // in the interior, ncells >= ngh), and every other same-rank payload goes through
+  // this rank are copied directly into the receiver's ghost cells when outgoing sends
+  // from the solution array read only interior cells. Other same-rank payloads go through
   // mg_selfbuf_ at the receiver's (m,n) offset. Classified per level, rebuilt when the
   // mesh changes.
   struct MGLevelExchange {
