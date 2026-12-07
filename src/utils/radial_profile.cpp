@@ -389,6 +389,12 @@ void RadialProfile::AccumulateShells(
       sum(c, shell_volume, bin) += 1.0;
       sum(c, shell_mass, bin) += rho;
       sum(c, density_sq, bin) += rho*rho;
+      sum(c, rhoxx, bin) += rho*x*x;
+      sum(c, rhoyy, bin) += rho*y*y;
+      sum(c, rhozz, bin) += rho*z*z;
+      sum(c, rhoxy, bin) += rho*x*y;
+      sum(c, rhoxz, bin) += rho*x*z;
+      sum(c, rhoyz, bin) += rho*y*z;
       sum(c, velocity_x, bin) += vx;
       sum(c, velocity_y, bin) += vy;
       sum(c, velocity_z, bin) += vz;
@@ -498,8 +504,9 @@ void RadialProfile::NormalizeProfiles(DvceArray3D<Real> &rprof) {
     angular_momentum_density_z, velocity_1, velocity_2, velocity_3, velocity_1_sq,
     velocity_2_sq, velocity_3_sq, mass_flux_in, mass_flux_out, bfield_x, bfield_y,
     bfield_z, bfield_x_sq, bfield_y_sq, bfield_z_sq, bfield_1, bfield_2, bfield_3,
-    bfield_1_sq, bfield_2_sq, bfield_3_sq, gravity_1, fraction_negative_gravity_1, rhoxgx,
-    rhoygy, rhozgz, mass_flux_xx, mass_flux_yy, mass_flux_zz, mass_flux_xy,
+    bfield_1_sq, bfield_2_sq, bfield_3_sq, gravity_1, fraction_negative_gravity_1,
+    rhoxx, rhoyy, rhozz, rhoxy, rhoxz, rhoyz, rhoxgx, rhoygy, rhozgz,
+    mass_flux_xx, mass_flux_yy, mass_flux_zz, mass_flux_xy,
     mass_flux_xz, mass_flux_yz, mass_flux_yx, mass_flux_zx, mass_flux_zy};
   constexpr Field mass_weighted_fields[] = {
     velocity_mass_weighted_x, velocity_mass_weighted_y, velocity_mass_weighted_z,

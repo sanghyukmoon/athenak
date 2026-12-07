@@ -81,6 +81,12 @@ const char *field_names[RadialProfile::nfields] = {
   "gravity_1",
   "gravity_mass_weighted_1",
   "fraction_negative_gravity_1",
+  "rhoxx",
+  "rhoyy",
+  "rhozz",
+  "rhoxy",
+  "rhoxz",
+  "rhoyz",
   "rhoxgx",
   "rhoygy",
   "rhozgz",
@@ -148,8 +154,10 @@ void RadialProfileOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
                     field <= RadialProfile::bfield_3_sq) ||
                    (field >= RadialProfile::enclosed_field_x &&
                     field <= RadialProfile::magnetic_flux_lower))) continue;
-      if (!gravity && field >= RadialProfile::potential_mass_weighted &&
-                      field <= RadialProfile::rhozgz) continue;
+      if (!gravity && ((field >= RadialProfile::potential_mass_weighted &&
+                        field <= RadialProfile::fraction_negative_gravity_1) ||
+                       (field >= RadialProfile::rhoxgx &&
+                        field <= RadialProfile::rhozgz))) continue;
       fields.push_back(field);
     }
     const std::size_t ncenter = rprof.extent(0);

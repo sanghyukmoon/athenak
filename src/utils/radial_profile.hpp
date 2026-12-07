@@ -83,26 +83,33 @@ class RadialProfile {
     gravity_1 = 52,
     gravity_mass_weighted_1 = 53,
     fraction_negative_gravity_1 = 54,
-    rhoxgx = 55,
-    rhoygy = 56,
-    rhozgz = 57,
-    enclosed_field_x = 58,
-    enclosed_field_y = 59,
-    enclosed_field_z = 60,
-    magnetic_flux_upper = 61,  // upper outward flux (B*length^2)
-    magnetic_flux_lower = 62,  // minus lower outward flux (B*length^2)
+    // Volume-weighted density times products of displacements from the center.
+    rhoxx = 55,
+    rhoyy = 56,
+    rhozz = 57,
+    rhoxy = 58,
+    rhoxz = 59,
+    rhoyz = 60,
+    rhoxgx = 61,
+    rhoygy = 62,
+    rhozgz = 63,
+    enclosed_field_x = 64,
+    enclosed_field_y = 65,
+    enclosed_field_z = 66,
+    magnetic_flux_upper = 67,  // upper outward flux (B*length^2)
+    magnetic_flux_lower = 68,  // minus lower outward flux (B*length^2)
     // Volume-weighted rho*v_i*rhat_j moments, with center-relative velocities.
     // First index: velocity; second: radial direction. No symmetrization or area factor.
-    mass_flux_xx = 63,
-    mass_flux_yy = 64,
-    mass_flux_zz = 65,
-    mass_flux_xy = 66,
-    mass_flux_xz = 67,
-    mass_flux_yz = 68,
-    mass_flux_yx = 69,
-    mass_flux_zx = 70,
-    mass_flux_zy = 71,
-    nfields = 72
+    mass_flux_xx = 69,
+    mass_flux_yy = 70,
+    mass_flux_zz = 71,
+    mass_flux_xy = 72,
+    mass_flux_xz = 73,
+    mass_flux_yz = 74,
+    mass_flux_yx = 75,
+    mass_flux_zx = 76,
+    mass_flux_zy = 77,
+    nfields = 78
   };
   // Optional fenced phase measurements. Disabled for ordinary/correctness calls.
   bool measure_time = false;
