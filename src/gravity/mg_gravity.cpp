@@ -58,6 +58,12 @@ MGGravityDriver::MGGravityDriver(MeshBlockPack *pmbp, ParameterInput *pin)
         << "Set \"threshold = 0.0\" for automatic convergence control." << std::endl;
         exit(EXIT_FAILURE);
   }
+  if (fmg_first_only_ && eps_ < 0.0 && niter_ == 0) {
+    std::cout << "### FATAL ERROR in MGGravityDriver::MGGravityDriver" << std::endl
+              << "With <gravity>/fmg_first_solve_only = true and threshold < 0, "
+              << "set niteration >= 1 so warm starts update the potential." << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
   if (four_pi_G_ < 0.0) {
     std::cout<< "### FATAL ERROR in MGGravityDriver::MGGravityDriver" << std::endl
         << "Gravitational constant must be set in the Mesh::InitUserMeshData "
