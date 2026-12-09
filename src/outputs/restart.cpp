@@ -369,7 +369,24 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin, bool final) {
   } else if (padm != nullptr) {
     data_size += nout1*nout2*nout3*nadm*sizeof(Real);   // adm u_adm
   }
+  // Snapshot the pending log interval without consuming the local counters.
+  EventCounters c = pm->ecounter;
+  c.Reduce();
+  constexpr auto tag = EventCounters::restart_tag;
+  const std::int64_t values[] = {c.neos_dfloor, c.neos_efloor, c.neos_tfloor,
+      c.neos_vceil, c.neos_fail, c.maxit_c2p, c.nfofc, c.lp_trigger_cycles};
   if (global_variable::my_rank == 0 || single_file_per_rank) {
+    if (resfile.Write_any_type(tag.data(), tag.size(), "byte", single_file_per_rank)
+            != tag.size() ||
+        resfile.Write_any_type(values, sizeof(values), "byte", single_file_per_rank)
+            != sizeof(values)) {
+      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                << std::endl << "Failed to write restart event counters." << std::endl;
+#if MPI_PARALLEL_ENABLED
+      MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
+      std::exit(EXIT_FAILURE);
+    }
     resfile.Write_any_type(&(data_size), sizeof(IOWrapperSizeT), "byte",
                             single_file_per_rank);
   }
@@ -385,7 +402,7 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin, bool final) {
 
   // Common start of MeshBlock field data, after all preceding state sections.
   const IOWrapperSizeT header_size = step1size + step2size + step3size + particle_size
-                                     + sizeof(IOWrapperSizeT);
+                                     + tag.size() + sizeof(values) + sizeof(data_size);
   // write cell-centered variables in parallel
   IOWrapperSizeT offset_myrank = header_size;
 

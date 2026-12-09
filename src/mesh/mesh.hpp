@@ -14,6 +14,7 @@
 #include <cstdint>  // int32_t
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "athena.hpp"
 #include "diffusion/sts_types.hpp"
@@ -69,6 +70,8 @@ struct LogicalLocation {
 //! \brief stores various counters used as diagnostics throughout the code
 
 struct EventCounters {
+  static constexpr std::string_view restart_tag = "EVLOG1.0";
+  void Reduce();
   int nfofc, neos_dfloor, neos_efloor, neos_tfloor, neos_vceil, neos_fail, maxit_c2p;
   int lp_trigger_cycles = 0;  // Global cycles above the Larson-Penston threshold.
   EventCounters() : nfofc(0), neos_dfloor(0), neos_efloor(0), neos_tfloor(0),

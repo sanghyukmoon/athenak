@@ -10,11 +10,14 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "geodesic-grid/spherical_grid.hpp"
 #include "parameter_input.hpp"
 #include "utils/radial_profile.hpp"
+
+struct EventCounters;
 
 using ProblemFinalizeFnPtr = void (*)(ParameterInput *pin, Mesh *pm);
 using UserWorkInLoopFnPtr = void (*)(Mesh *pm);
@@ -33,6 +36,7 @@ class ProblemGenerator {
   ProblemGenerator(ParameterInput *pin, Mesh *pmesh);
   // constructor for restarts
   ProblemGenerator(ParameterInput *pin, Mesh *pmesh, IOWrapper resfile,
+                   std::optional<EventCounters> &restart_counters,
                    bool single_file_per_rank=false);
   ~ProblemGenerator() = default;
 

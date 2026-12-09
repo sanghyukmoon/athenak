@@ -13,6 +13,8 @@
 #include <utility>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 
 #include "athena.hpp"
 #include "geodesic-grid/geodesic_grid.hpp"
@@ -103,6 +105,7 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm) :
 // and any data necessary for restart runs to continue correctly.
 
 ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resfile,
+                                   std::optional<EventCounters> &restart_counters,
                                    bool single_file_per_rank) :
     user_bcs(false),
     user_srcs(false),
@@ -287,26 +290,53 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     ppart->created_total_ = particle_header[4];
   }
 
-  // root process reads size of CC and FC data arrays from restart file
-  IOWrapperSizeT variablesize = sizeof(IOWrapperSizeT);
-  char *variabledata = new char[variablesize];
-  if (global_variable::my_rank == 0 || single_file_per_rank) {
-    if (resfile.Read_bytes(variabledata, 1, variablesize, single_file_per_rank)
-        != variablesize) {
-      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "Variable data size read from restart file is incorrect, "
-                << "restart file is broken." << std::endl;
-      exit(EXIT_FAILURE);
-    }
-  }
+  // Older checkpoints store the MeshBlock field size directly after the sink data.
+  auto read_header = [&](void *data, std::size_t size) {
+    if (global_variable::my_rank == 0 || single_file_per_rank) {
+      if (resfile.Read_bytes(data, 1, size, single_file_per_rank) != size) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "Incomplete restart header." << std::endl;
 #if MPI_PARALLEL_ENABLED
-  // then broadcast the datasize information
-  if (!single_file_per_rank) {
-    MPI_Bcast(variabledata, variablesize, MPI_CHAR, 0, MPI_COMM_WORLD);
-  }
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
 #endif
+        std::exit(EXIT_FAILURE);
+      }
+    }
+#if MPI_PARALLEL_ENABLED
+    if (!single_file_per_rank) MPI_Bcast(data, size, MPI_BYTE, 0, MPI_COMM_WORLD);
+#endif
+  };
   IOWrapperSizeT data_size;
-  std::memcpy(&data_size, &(variabledata[0]), sizeof(IOWrapperSizeT));
+  read_header(&data_size, sizeof(data_size));
+  constexpr auto tag = EventCounters::restart_tag;
+  static_assert(tag.size() == sizeof(data_size));
+  if (std::memcmp(&data_size, tag.data(), tag.size()) == 0) {
+    std::int64_t values[8];
+    read_header(values, sizeof(values));
+    for (auto value : values) {
+      if (value < 0 || value > std::numeric_limits<int>::max()) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+                  << std::endl << "Invalid event counter in restart file." << std::endl;
+#if MPI_PARALLEL_ENABLED
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
+        std::exit(EXIT_FAILURE);
+      }
+    }
+    auto &c = restart_counters.emplace();
+    // Only rank zero contributes the saved sums at the next reduction.
+    if (global_variable::my_rank == 0) {
+      c.neos_dfloor = values[0];
+      c.neos_efloor = values[1];
+      c.neos_tfloor = values[2];
+      c.neos_vceil = values[3];
+      c.neos_fail = values[4];
+      c.nfofc = values[6];
+    }
+    c.maxit_c2p = values[5];
+    c.lp_trigger_cycles = values[7];
+    read_header(&data_size, sizeof(data_size));
+  }
 
   // calculate total number of CC variables
   IOWrapperSizeT headeroffset=0;
