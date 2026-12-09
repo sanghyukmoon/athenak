@@ -39,7 +39,7 @@ namespace particles {
 //! \brief Adds hydro tasks to appropriate task lists used by time integrators.
 //! Called by MeshBlockPack::AddPhysics() function directly after Hydro constructor.
 
-void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> tl) {
+void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> &tl) {
   TaskID none(0);
 
   const auto SendRecvParticles = [this](TaskList &tasks, TaskID dependency) {
@@ -70,49 +70,58 @@ void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> t
     // chain in "stagen" after Push.)
     id.csend = SendRecvParticles(*tl["before_timeintegrator"], id.setgid);
 
-    // Self-gravitating (sink) particles are integrated WITHIN the time integrator
-    // so they are stage-synchronized with the gravity solve and the gas, giving a
-    // momentum-conserving RK2-KDK leapfrog (resolves the earlier non-conservative
-    // before_timeintegrator placement). Per RK stage:
-    //   before_stagen : Deposit (TSC scatter ρ_particle -> dmesh, read by the
-    //                   gravity solve that the Driver runs right after this list)
-    //   --- Driver solves Poisson for phi (ρ_gas + ρ_particle) ---
-    //   stagen        : Push (gather -grad(phi) -> IPGX/Y/Z, then KDK kick/drift)
-    //                   followed by the MeshBlock-crossing communication chain.
-    // The deposit's boundary reconciliation is a PAIR, and both halves live here:
-    //   flush     -- reverse: ADD each block's ghost spill into the neighbour interiors
-    //                that own it (a deposit writes into territory it does not own), then
-    //                clear the ghosts;
-    //   dm_rest.. -- forward: COPY the now-complete neighbour interiors back out into the
-    //                ghosts, exactly as the gas's exchange does. Without it dmesh would
-    //                end the step with empty ghosts -- the opposite convention to every
-    //                other cell-centred field, and a silent zero for any future consumer
-    //                that reads them.
-    // Receives are posted first (dm_irecv), the exchange runs after the flush, and the
-    // buffers are released in "after_stagen".
-    id.dm_irecv = tl["before_stagen"]->AddTask(&Particles::DMeshInitRecv, this, none);
-    id.deposit = tl["before_stagen"]->AddTask(&Particles::Deposit, this, id.dm_irecv);
-    id.flush   = tl["before_stagen"]->AddTask(&Particles::FlushDeposit, this, id.deposit);
-    id.dm_rest = tl["before_stagen"]->AddTask(&Particles::DMeshRestrict, this, id.flush);
-    id.dm_send = tl["before_stagen"]->AddTask(&Particles::DMeshSend, this, id.dm_rest);
-    id.dm_recv = tl["before_stagen"]->AddTask(&Particles::DMeshRecv, this, id.dm_send);
-    id.dm_prol = tl["before_stagen"]->AddTask(&Particles::DMeshProlongate, this,
-                                              id.dm_recv);
+    // Accumulate mass deposited in ghost cells into their owning blocks, then copy the
+    // completed densities back to neighboring ghost cells before solving for gravity.
+    const auto DepositMass = [this](TaskList &tasks, TaskID dependency) {
+      id.dm_irecv = tasks.AddTask(&Particles::DMeshInitRecv, this, dependency);
+      id.deposit = tasks.AddTask(&Particles::Deposit, this, id.dm_irecv);
+      id.flush = tasks.AddTask(&Particles::FlushDeposit, this, id.deposit);
+      id.dm_rest = tasks.AddTask(&Particles::DMeshRestrict, this, id.flush);
+      id.dm_send = tasks.AddTask(&Particles::DMeshSend, this, id.dm_rest);
+      id.dm_recv = tasks.AddTask(&Particles::DMeshRecv, this, id.dm_send);
+      id.dm_prol = tasks.AddTask(&Particles::DMeshProlongate, this, id.dm_recv);
+      return id.dm_prol;
+    };
 
-    // Fill phi ghost cells (>=2 layers) from neighbour interiors before the gather, which
-    // reads phi two cells deep near MeshBlock boundaries (the multigrid only keeps
-    // mg_nghost valid layers). Structured exactly like every other field exchange: post
-    // the receives in "before_stagen", do restrict/send/recv/BC/prolongate in "stagen"
-    // after the Driver's per-stage solve and before the gather, and clear the buffers in
-    // "after_stagen". Recv returns incomplete and is retried by the task list instead of
-    // spinning inside one call.
+    const auto ExchangePotential = [this](TaskList &tasks, TaskID dependency) {
+      id.xphi_rest = tasks.AddTask(&Particles::XPhiRestrict, this, dependency);
+      id.xphi_send = tasks.AddTask(&Particles::XPhiSend, this, id.xphi_rest);
+      id.xphi_recv = tasks.AddTask(&Particles::XPhiRecv, this, id.xphi_send);
+      id.xphi_bcs = tasks.AddTask(&Particles::XPhiBCs, this, id.xphi_recv);
+      id.xphi_prol = tasks.AddTask(&Particles::XPhiProlongate, this, id.xphi_bcs);
+      return id.xphi_prol;
+    };
+
+    const auto ClearGravityBuffers = [this](TaskList &tasks, TaskID dependency) {
+      id.xphi_csend = tasks.AddTask(&Particles::XPhiClearSend, this, dependency);
+      id.xphi_crecv = tasks.AddTask(&Particles::XPhiClearRecv, this, id.xphi_csend);
+      id.dm_csend = tasks.AddTask(&Particles::DMeshClearSend, this, dependency);
+      id.dm_crecv = tasks.AddTask(&Particles::DMeshClearRecv, this, id.dm_csend);
+    };
+
+    id.create = none;
+    if (creation) {
+      // CreateSinks runs this list only when a cell exceeds the density threshold.
+      auto refresh = std::make_shared<TaskList>();
+      tl.emplace("sink_creation_gravity", refresh);
+      id.xphi_irecv = refresh->AddTask(&Particles::XPhiInitRecv, this, none);
+      TaskID deposited = DepositMass(*refresh, id.xphi_irecv);
+      TaskID solved = refresh->AddTask([this](Driver *driver, int stage) {
+        driver->SolveGravity(pmy_pack->pmesh, stage);
+        return TaskStatus::complete;
+      }, deposited);
+      TaskID refreshed = ExchangePotential(*refresh, solved);
+      ClearGravityBuffers(*refresh, refreshed);
+
+      id.create = tl["after_timeintegrator"]->AddTask(&Particles::CreateSinks, this, none);
+    }
+
+    // At each stage the driver solves after deposition. Exchange the new potential
+    // before gathering the force, which reads two ghost-cell layers.
+    DepositMass(*tl["before_stagen"], none);
     id.xphi_irecv = tl["before_stagen"]->AddTask(&Particles::XPhiInitRecv, this, none);
-    id.xphi_rest  = tl["stagen"]->AddTask(&Particles::XPhiRestrict, this, none);
-    id.xphi_send  = tl["stagen"]->AddTask(&Particles::XPhiSend, this, id.xphi_rest);
-    id.xphi_recv  = tl["stagen"]->AddTask(&Particles::XPhiRecv, this, id.xphi_send);
-    id.xphi_bcs   = tl["stagen"]->AddTask(&Particles::XPhiBCs, this, id.xphi_recv);
-    id.xphi_prol  = tl["stagen"]->AddTask(&Particles::XPhiProlongate, this, id.xphi_bcs);
-    id.push   = tl["stagen"]->AddTask(&Particles::Push, this, id.xphi_prol);
+    TaskID exchanged = ExchangePotential(*tl["stagen"], none);
+    id.push = tl["stagen"]->AddTask(&Particles::Push, this, exchanged);
     // After the drift, re-bin by absolute position (not the incremental neighbour-based
     // SetNewPrtclGID, which mis-assigns PGID for particles crossing coarse-fine
     // boundaries under AMR). Particles that left every local block are assigned their
@@ -122,14 +131,7 @@ void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> t
     // populated in SetGIDFromPosition); no-ops on a single rank
     id.csend = SendRecvParticles(*tl["stagen"], id.newgid);
 
-    // release the potential exchange's buffers once the stage is done with them
-    id.xphi_csend = tl["after_stagen"]->AddTask(&Particles::XPhiClearSend, this, none);
-    id.xphi_crecv = tl["after_stagen"]->AddTask(&Particles::XPhiClearRecv, this,
-                                                id.xphi_csend);
-    // release the deposit's forward-exchange buffers too
-    id.dm_csend = tl["after_stagen"]->AddTask(&Particles::DMeshClearSend, this, none);
-    id.dm_crecv = tl["after_stagen"]->AddTask(&Particles::DMeshClearRecv, this,
-                                              id.dm_csend);
+    ClearGravityBuffers(*tl["after_stagen"], none);
 
     // Operator-split sink physics after the time integrator, ordered create -> merge ->
     // accrete. Creation and accretion follow their flags; merging always runs and
@@ -139,10 +141,6 @@ void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> t
     //   merge                       : combine overlapping/face-touching CVs, so
     //           AccreteMass never sees overlapping control volumes.
     //   accrete (<particles>/accretion): control-volume gas -> sink.
-    id.create = none;
-    if (creation) {
-      id.create = tl["after_timeintegrator"]->AddTask(&Particles::CreateSinks, this, none);
-    }
     id.gas_crecv = none;
     if (accretion) {
       id.merge = tl["after_timeintegrator"]->AddTask(&Particles::MergeSinks, this,

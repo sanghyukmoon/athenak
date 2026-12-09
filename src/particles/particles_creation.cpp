@@ -48,6 +48,11 @@ namespace particles {
 
 namespace {
 constexpr int MAX_NEW_SINKS = 32;   // initial per-pack candidate capacity
+
+KOKKOS_INLINE_FUNCTION
+bool AboveLarsonPenstonThreshold(Real rho, Real dx1, Real thr_fac) {
+  return rho > thr_fac/(dx1*dx1);
+}
 }
 
 //----------------------------------------------------------------------------------------
@@ -65,7 +70,6 @@ TaskStatus Particles::CreateSinks(Driver *pdriver, int stage) {
   SinkTimerScope _st(this, ST_CREATE);
   const bool is_mhd = (pmy_pack->pmhd != nullptr);
   auto u0 = is_mhd ? pmy_pack->pmhd->u0 : pmy_pack->phydro->u0;
-  auto phi = pmy_pack->pgrav->phi;
   const Real cs = is_mhd ? pmy_pack->pmhd->peos->eos_data.iso_cs
                          : pmy_pack->phydro->peos->eos_data.iso_cs;
   const Real fpg = pmy_pack->pgrav->four_pi_G;
@@ -77,7 +81,6 @@ TaskStatus Particles::CreateSinks(Driver *pdriver, int stage) {
   const int is = indcs.is, ie = indcs.ie;
   const int js = indcs.js, je = indcs.je;
   const int ks = indcs.ks, ke = indcs.ke;
-  const int nx1 = indcs.nx1, nx2 = indcs.nx2, nx3 = indcs.nx3;
   const int gids = pmy_pack->gids;
   const int nmb = pmy_pack->nmb_thispack;
   const int npart = nprtcl_thispack;
@@ -87,29 +90,41 @@ TaskStatus Particles::CreateSinks(Driver *pdriver, int stage) {
   const int max_level = pmy_pack->pmesh->max_level;
   auto levels = pmy_pack->pmb->mb_lev.d_view;
 
+  // Test Larson-Penston threshold to determine if there's any creation candidate.
+  // If there's candidate, we need to solve the Poisson equation once more, to make
+  // density and potential self-consistent.
+  int has_candidate = 0;
+  Kokkos::parallel_reduce("sink_check_density",
+      Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+          {0, ks, js, is}, {nmb, ke+1, je+1, ie+1}),
+      KOKKOS_LAMBDA(int m, int k, int j, int i, int &found) {
+        if (finest_only && levels(m) != max_level) return;
+        if (AboveLarsonPenstonThreshold(u0(m, IDN, k, j, i), mbsize.d_view(m).dx1,
+                                       thr_fac)) found = 1;
+      }, Kokkos::LOr<int>(has_candidate));
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(MPI_IN_PLACE, &has_candidate, 1, MPI_INT, MPI_LOR, MPI_COMM_WORLD);
+#endif
+  if (!has_candidate) return TaskStatus::complete;
+
+  // Solve Poisson equation
+  pdriver->ExecuteTaskList(pmy_pack->pmesh, "sink_creation_gravity", stage);
+  auto phi = pmy_pack->pgrav->phi;
+
   // ---- scan: candidate cells -> (m,k,j,i) buffer ----
   DvceArray2D<int> cand("sink_cand", MAX_NEW_SINKS, 4);
   DvceArray1D<int> ncand_d("ncand", 1);
   Kokkos::deep_copy(ncand_d, 0);
 
-  const int nmkji = nmb*nx3*nx2*nx1;
-  const int nkji = nx3*nx2*nx1, nji = nx2*nx1;
   auto scan = [&](int capacity) {
-  par_for("sink_create_scan", DevExeSpace(), 0, nmkji-1,
-  KOKKOS_LAMBDA(const int idx) {
-    const int m = idx/nkji;
+  par_for("sink_create_scan", DevExeSpace(), 0, nmb-1, ks, ke, js, je, is, ie,
+  KOKKOS_LAMBDA(int m, int k, int j, int i) {
     if (finest_only && levels(m) != max_level) return;
-    const int k = (idx - m*nkji)/nji + ks;
-    const int j = (idx - m*nkji - (k-ks)*nji)/nx1 + js;
-    const int i = (idx - m*nkji - (k-ks)*nji - (j-js)*nx1) + is;
     const Real dx1 = mbsize.d_view(m).dx1;
-    const Real rho_thr = thr_fac/(dx1*dx1);
-    const Real rho = u0(m, IDN, k, j, i);
-    if (rho <= rho_thr) return;
+    if (!AboveLarsonPenstonThreshold(u0(m, IDN, k, j, i), dx1, thr_fac)) return;
     if (check_converging_flow &&
         !ConvergingFlow(u0, m, i, j, k, 0.0, 0.0, 0.0)) return;
-    // local potential minimum over the 26 neighbours (phi ghosts valid: the XPhi tasks
-    // ran this stage)
+    // Local potential minimum over 26 neighboring cells
     const Real p0 = phi(m, 0, k, j, i);
     for (int dk = -1; dk <= 1; ++dk) {
       for (int dj = -1; dj <= 1; ++dj) {

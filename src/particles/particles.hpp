@@ -184,7 +184,7 @@ class Particles {
   // Use this when restoring or seeding particles rather than a bare Kokkos::resize,
   // so a population larger than ppc implied also gets sufficient reset staging storage.
   void ResizeParticles(int npart_new);
-  void AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> tl);
+  void AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> &tl);
   TaskStatus SetGIDFromPosition(Driver *pdriver, int stage);
   void ReconcileOwnership(Driver *pdriver, int stage);  // setgid + cross-rank migration
   TaskStatus Deposit(Driver *pdriver, int stage);

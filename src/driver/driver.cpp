@@ -473,6 +473,18 @@ void Driver::ExecuteTaskList(Mesh *pm, std::string tl, int stage) {
 }
 
 //----------------------------------------------------------------------------------------
+//! \brief Assemble the current gas and particle densities and solve for their potential.
+
+void Driver::SolveGravity(Mesh *pm, int stage) {
+  auto *pgrav = pm->pmb_pack->pgrav;
+  if (pgrav == nullptr) return;
+  RunWithTiming(report_timing_, gravity_seconds_, [&]() {
+    pgrav->AssembleSource();
+    pgrav->pmgd->Solve(this, stage);
+  });
+}
+
+//----------------------------------------------------------------------------------------
 // Driver::Initialize()
 // Tasks to be performed before execution of Driver, such as setting ghost zones (BCs),
 //  outputting ICs, and computing initial time step
@@ -586,16 +598,7 @@ void Driver::Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool wdfla
       // time-integrator tasks for each stage of integrator
       for (int stage=1; stage<=(nexp_stages); ++stage) {
         ExecuteTaskList(pmesh, "before_stagen", stage);
-        // solve gravity at each RK stage so the potential is consistent
-        // with the current density (required for 2nd-order accuracy).
-        // AssembleSource() sums the registered contributions (gas, particles, ...)
-        // into pgrav->rho first, so the solver only consumes that field.
-        if (pmesh->pmb_pack->pgrav != nullptr) {
-          RunWithTiming(report_timing_, gravity_seconds_, [&]() {
-            pmesh->pmb_pack->pgrav->AssembleSource();
-            pmesh->pmb_pack->pgrav->pmgd->Solve(this, stage);
-          });
-        }
+        SolveGravity(pmesh, stage);
         ExecuteTaskList(pmesh, "stagen", stage);
         ExecuteTaskList(pmesh, "after_stagen", stage);
       }
