@@ -58,7 +58,8 @@ void EventLogOutput::LoadOutputData(Mesh *pm) {
                pm->ecounter.neos_vceil  > 0 ||
                pm->ecounter.neos_fail   > 0 ||
                pm->ecounter.nfofc > 0 ||
-               pm->ecounter.maxit_c2p > 0;
+               pm->ecounter.maxit_c2p > 0 ||
+               pm->ecounter.lp_trigger_cycles > 0;
 }
 
 //----------------------------------------------------------------------------------------
@@ -87,7 +88,7 @@ void EventLogOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     if (!(header_written)) {
       std::fprintf(pfile,"# Athena event counter data\n");
       std::fprintf(pfile,"#  cycle eos_dfloor eos_efloor eos_tfloor eos_vceil");
-      std::fprintf(pfile," eos_fail c2p_it fofc");
+      std::fprintf(pfile," eos_fail c2p_it fofc lp_trigger_cycles");
       std::fprintf(pfile,"\n");  // terminate line
       header_written = true;
     }
@@ -102,6 +103,7 @@ void EventLogOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
       std::fprintf(pfile, " %8d", pm->ecounter.neos_fail);
       std::fprintf(pfile, " %6d", pm->ecounter.maxit_c2p);
       std::fprintf(pfile, " %8d", pm->ecounter.nfofc);
+      std::fprintf(pfile, " %8d", pm->ecounter.lp_trigger_cycles);
       std::fprintf(pfile,"\n"); // terminate line
     }
     std::fclose(pfile);
@@ -115,6 +117,7 @@ void EventLogOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
   pm->ecounter.neos_fail = 0;
   pm->ecounter.maxit_c2p = 0;
   pm->ecounter.nfofc = 0;
+  pm->ecounter.lp_trigger_cycles = 0;
 
   // increment output time, clean up
   if (out_params.last_time < 0.0) {

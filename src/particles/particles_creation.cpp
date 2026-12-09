@@ -107,7 +107,10 @@ TaskStatus Particles::CreateSinks(Driver *pdriver, int stage) {
 #endif
   if (!has_candidate) return TaskStatus::complete;
 
-  // Solve Poisson equation
+  // increment LP threshold triggering event log
+  ++pmy_pack->pmesh->ecounter.lp_trigger_cycles;
+
+  // Solve Poisson equation to make density-potential pair self-consistent
   pdriver->ExecuteTaskList(pmy_pack->pmesh, "sink_creation_gravity", stage);
   auto phi = pmy_pack->pgrav->phi;
 
