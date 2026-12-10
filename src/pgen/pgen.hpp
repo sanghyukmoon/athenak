@@ -10,7 +10,6 @@
 
 #include <functional>
 #include <memory>
-#include <optional>
 #include <vector>
 
 #include "geodesic-grid/spherical_grid.hpp"
@@ -36,7 +35,7 @@ class ProblemGenerator {
   ProblemGenerator(ParameterInput *pin, Mesh *pmesh);
   // constructor for restarts
   ProblemGenerator(ParameterInput *pin, Mesh *pmesh, IOWrapper resfile,
-                   std::optional<EventCounters> &restart_counters,
+                   EventCounters &counters,
                    bool single_file_per_rank=false);
   ~ProblemGenerator() = default;
 

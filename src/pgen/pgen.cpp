@@ -105,7 +105,7 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm) :
 // and any data necessary for restart runs to continue correctly.
 
 ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resfile,
-                                   std::optional<EventCounters> &restart_counters,
+                                   EventCounters &counters,
                                    bool single_file_per_rank) :
     user_bcs(false),
     user_srcs(false),
@@ -290,53 +290,50 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
     ppart->created_total_ = particle_header[4];
   }
 
-  // Older checkpoints store the MeshBlock field size directly after the sink data.
+  auto header_error = [](const char *message) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
+              << std::endl << message << std::endl;
+#if MPI_PARALLEL_ENABLED
+    MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
+    std::exit(EXIT_FAILURE);
+  };
   auto read_header = [&](void *data, std::size_t size) {
     if (global_variable::my_rank == 0 || single_file_per_rank) {
       if (resfile.Read_bytes(data, 1, size, single_file_per_rank) != size) {
-        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                  << std::endl << "Incomplete restart header." << std::endl;
-#if MPI_PARALLEL_ENABLED
-        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
-#endif
-        std::exit(EXIT_FAILURE);
+        header_error("Incomplete restart header.");
       }
     }
 #if MPI_PARALLEL_ENABLED
     if (!single_file_per_rank) MPI_Bcast(data, size, MPI_BYTE, 0, MPI_COMM_WORLD);
 #endif
   };
+
+  char tag[EventCounters::restart_tag.size()];
+  read_header(tag, sizeof(tag));
+  if (std::memcmp(tag, EventCounters::restart_tag.data(), sizeof(tag)) != 0) {
+    header_error("Invalid event counter tag in restart file.");
+  }
+  std::int64_t values[8];
+  read_header(values, sizeof(values));
+  for (auto value : values) {
+    if (value < 0 || value > std::numeric_limits<int>::max()) {
+      header_error("Invalid event counter in restart file.");
+    }
+  }
+  // Only rank zero contributes the saved sums at the next reduction.
+  if (global_variable::my_rank == 0) {
+    counters.neos_dfloor = values[0];
+    counters.neos_efloor = values[1];
+    counters.neos_tfloor = values[2];
+    counters.neos_vceil = values[3];
+    counters.neos_fail = values[4];
+    counters.nfofc = values[6];
+  }
+  counters.maxit_c2p = values[5];
+  counters.lp_trigger_cycles = values[7];
   IOWrapperSizeT data_size;
   read_header(&data_size, sizeof(data_size));
-  constexpr auto tag = EventCounters::restart_tag;
-  static_assert(tag.size() == sizeof(data_size));
-  if (std::memcmp(&data_size, tag.data(), tag.size()) == 0) {
-    std::int64_t values[8];
-    read_header(values, sizeof(values));
-    for (auto value : values) {
-      if (value < 0 || value > std::numeric_limits<int>::max()) {
-        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                  << std::endl << "Invalid event counter in restart file." << std::endl;
-#if MPI_PARALLEL_ENABLED
-        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
-#endif
-        std::exit(EXIT_FAILURE);
-      }
-    }
-    auto &c = restart_counters.emplace();
-    // Only rank zero contributes the saved sums at the next reduction.
-    if (global_variable::my_rank == 0) {
-      c.neos_dfloor = values[0];
-      c.neos_efloor = values[1];
-      c.neos_tfloor = values[2];
-      c.neos_vceil = values[3];
-      c.neos_fail = values[4];
-      c.nfofc = values[6];
-    }
-    c.maxit_c2p = values[5];
-    c.lp_trigger_cycles = values[7];
-    read_header(&data_size, sizeof(data_size));
-  }
 
   // calculate total number of CC variables
   IOWrapperSizeT headeroffset=0;

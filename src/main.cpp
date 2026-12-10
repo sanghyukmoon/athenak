@@ -28,7 +28,6 @@
 #include <iostream>
 #include <string>
 #include <memory>
-#include <optional>
 #include <cstdio> // sscanf
 #include <fstream>  // Include this for std::ifstream
 
@@ -358,7 +357,7 @@ int main(int argc, char *argv[]) {
     pmesh->AddCyclicZoom(pinput);
   }
 
-  std::optional<EventCounters> restart_counters;
+  EventCounters restart_counters;
   if (!res_flag) {
     // set ICs using ProblemGenerator constructor for new runs
     pmesh->pgen = std::make_unique<ProblemGenerator>(pinput, pmesh);
@@ -408,7 +407,7 @@ int main(int argc, char *argv[]) {
   if (wdog_flag) WatchDog(wdog_timeout);
   pdriver->Initialize(pmesh, pinput, pout, res_flag);
   // Initialization rebuilds primitives and can count the same floors again.
-  if (restart_counters) pmesh->ecounter = *restart_counters;
+  if (res_flag) pmesh->ecounter = restart_counters;
   if (global_variable::my_rank == 0) pinput->ParameterDump(std::cout);
   pdriver->Execute(pmesh, pinput, pout, wdog_flag);
   pdriver->Finalize(pmesh, pinput, pout);
