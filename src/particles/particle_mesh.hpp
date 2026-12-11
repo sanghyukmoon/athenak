@@ -204,9 +204,7 @@ class ParticleMesh {
   // later does (a momentum slot, a full-extent diagnostic, a different gravity solver)
   // reads a correct value rather than a silent zero.
   //
-  // Split into the usual task sequence rather than one blocking call, for the reason
-  // recorded on Particles::XPhi*: a Recv that spins inside a single call stalls every
-  // other task on the rank mid-stage.
+  // The task list retries incomplete receives while other tasks on the rank proceed.
   //
   // Physical (non-periodic) boundaries need no handling here, unlike phi: there are no
   // particles outside the domain, so the correct ghost content is zero -- which is what
@@ -219,9 +217,8 @@ class ParticleMesh {
   TaskStatus RefreshGhostsClearSend();
   TaskStatus RefreshGhostsClearRecv();
 
-  // Boundary-value helper for dmesh: carries the buffers/MPI machinery for the forward
-  // ghost exchange above. The potential's halo exchange has its OWN object
-  // (Particles::pbval_phi): one boundary-values object per exchanged field.
+  // Communicate the deposited particle density. MeshBlockPack owns the separate
+  // buffers for the gravitational potential.
   MeshBoundaryValuesCC *pmbval = nullptr;
 
  private:

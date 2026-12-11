@@ -111,7 +111,7 @@ TaskStatus Particles::CreateSinks(Driver *pdriver, int stage) {
   ++pmy_pack->pmesh->ecounter.lp_trigger_cycles;
 
   // Solve Poisson equation to make density-potential pair self-consistent
-  pdriver->ExecuteTaskList(pmy_pack->pmesh, "sink_creation_gravity", stage);
+  pdriver->ExecuteTaskList(pmy_pack->pmesh, "refresh_gravity", stage);
   auto phi = pmy_pack->pgrav->phi;
 
   // ---- scan: candidate cells -> (m,k,j,i) buffer ----

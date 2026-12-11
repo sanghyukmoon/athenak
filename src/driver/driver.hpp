@@ -87,6 +87,7 @@ class Driver {
   void BeginSTSSweep(Mesh *pm, STSSweep sweep);
   void SetSTSStage(int stage);
   void EndSTSSweep();
+  void WriteOutputs(Mesh *pm, ParameterInput *pin, Outputs *pout, bool initial);
   void OutputCycleDiagnostics(Mesh *pm);
   void ReportTiming(const Outputs *pout, double elapsed, std::uint64_t zonecycles) const;
   Real UpdateWallClock();

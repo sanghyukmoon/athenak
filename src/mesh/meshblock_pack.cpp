@@ -57,6 +57,7 @@ MeshBlockPack::MeshBlockPack(Mesh *pm, int igids, int igide) :
 // MeshBlock destructor
 
 MeshBlockPack::~MeshBlockPack() {
+  delete pbval_phi_;
   if (ppart  != nullptr) {delete ppart;}
   if (pnr    != nullptr) {delete pnr;}
   if (pdyngr != nullptr) {delete pdyngr;}
@@ -238,18 +239,18 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
   // Create particles module.  Create tasklist.
   if (pin->DoesBlockExist("particles")) {
     ppart = new particles::Particles(this, pin);
-    ppart->AssembleTasks(tl_map);
     nphysics++;
   } else {
     ppart = nullptr;
   }
 
-  // (9) GRAVITY
+  TaskID potential_ready(0);
+
+  // (10) GRAVITY
   // Create gravity physics module.  Create tasklist.
   if (pin->DoesBlockExist("gravity")) {
     // Gravity module uses Multigrid module
     pgrav = new gravity::Gravity(this, pin);
-    //pgrav->AssembleTasks(tl_map);
     // Push the gravitating mass-density contributions into the gravity source
     // registry. The solver consumes only the assembled pgrav->rho, so it stays
     // agnostic about what gravitates (gas, particles, ...). Done here -- after all
@@ -262,10 +263,13 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
     if (ppart != nullptr && ppart->ppm != nullptr) {
       pgrav->RegisterSourceDensity(&(ppart->ppm->dmesh), 0, 1.0);
     }
+    potential_ready = AssembleGravityTasks(pin);
     nphysics++;
   } else {
     pgrav = nullptr;
   }
+  if (ppart != nullptr) ppart->AssembleTasks(tl_map, potential_ready);
+
   // Check that at least ONE is requested and initialized.
   // Error if there are no physics blocks in the input file.
   if (nphysics == 0) {
@@ -275,4 +279,69 @@ void MeshBlockPack::AddPhysics(ParameterInput *pin) {
   }
 
   return;
+}
+
+//----------------------------------------------------------------------------------------
+//! Build the refresh used before sink creation and gravity-dependent outputs. The
+//! particle integrator uses the same potential communication after each RK solve.
+TaskID MeshBlockPack::AssembleGravityTasks(ParameterInput *pin) {
+  const bool deposit = ppart != nullptr && ppart->ppm != nullptr;
+  TaskID none(0);
+  auto init_recv = [this, pin](Driver *, int) {
+    if (pbval_phi_ == nullptr) {
+      pbval_phi_ = new MeshBoundaryValuesCC(this, pin, false);
+      pbval_phi_->InitializeBuffers(1);
+    }
+    return pbval_phi_->InitRecv(1);
+  };
+
+  // The sink force and output derivatives read across block boundaries. On refined
+  // meshes restrict before sending, then apply physical boundaries before prolongation.
+  auto communicate = [this](TaskList &tasks, TaskID dependency) {
+    TaskID send = tasks.AddTask([this](Driver *, int) {
+      pgrav->SaveFaceBoundaries();
+      if (pmesh->multilevel) {
+        pmesh->pmr->RestrictCC(pgrav->phi, pgrav->coarse_phi);
+      }
+      return pbval_phi_->PackAndSendCC(pgrav->phi, pgrav->coarse_phi);
+    }, dependency);
+    TaskID recv = tasks.AddTask([this](Driver *, int) {
+      return pbval_phi_->RecvAndUnpackCC(pgrav->phi, pgrav->coarse_phi);
+    }, send);
+    return tasks.AddTask([this](Driver *, int) {
+      if (!pmesh->strictly_periodic) {
+        pbval_phi_->HydroBCs(this, pbval_phi_->u_in, pgrav->phi);
+      }
+      if (pmesh->multilevel) {
+        pbval_phi_->FillCoarseInBndryCC(pgrav->phi, pgrav->coarse_phi);
+        pbval_phi_->ProlongateCC(pgrav->phi, pgrav->coarse_phi);
+      }
+      pgrav->RestoreFaceBoundaries();
+      return TaskStatus::complete;
+    }, recv);
+  };
+  auto clear = [this](TaskList &tasks, TaskID dependency) {
+    TaskID send = tasks.AddTask([this](Driver *, int) {
+      return pbval_phi_->ClearSend();
+    }, dependency);
+    tasks.AddTask([this](Driver *, int) { return pbval_phi_->ClearRecv(); }, send);
+  };
+
+  auto refresh = std::make_shared<TaskList>();
+  tl_map.emplace("refresh_gravity", refresh);
+  TaskID ready = refresh->AddTask(init_recv, none);
+  if (deposit) ready = ppart->AddDepositTasks(*refresh, ready);
+  TaskID solved = refresh->AddTask([this](Driver *driver, int stage) {
+    driver->SolveGravity(pmesh, stage);
+    return TaskStatus::complete;
+  }, ready);
+  TaskID received = communicate(*refresh, solved);
+  clear(*refresh, received);
+  if (deposit) ppart->AddClearDepositTasks(*refresh, received);
+
+  if (!deposit || (ppart->pusher != ParticlesPusher::leapfrog &&
+                   ppart->pusher != ParticlesPusher::rk3)) return none;
+  tl_map["before_stagen"]->AddTask(init_recv, none);
+  clear(*tl_map["after_stagen"], none);
+  return communicate(*tl_map["stagen"], none);
 }

@@ -21,6 +21,7 @@
 
 // Forward declarations
 class MeshBlock;
+class MeshBoundaryValuesCC;
 class ADM;
 class Tmunu;
 namespace hydro {class Hydro;}
@@ -95,9 +96,11 @@ class MeshBlockPack {
   }
 
  private:
-  // data
+  // Separate communication buffers for the potential and the particle density.
+  MeshBoundaryValuesCC *pbval_phi_ = nullptr;
 
   // functions
+  TaskID AssembleGravityTasks(ParameterInput *pin);
   void SetNeighbors(std::unique_ptr<MeshBlockTree> &ptree, int *ranklist);
 };
 
