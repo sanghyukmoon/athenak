@@ -104,7 +104,11 @@ Particles::Particles(MeshBlockPack *ppack, ParameterInput *pin) :
       std::exit(EXIT_FAILURE);
     }
   }
-
+  if (particle_type == ParticleType::sink && pusher == ParticlesPusher::drift) {
+    std::cout << "### FATAL ERROR: sink particles require pusher=leapfrog or pusher=rk3"
+              << std::endl;
+    std::exit(EXIT_FAILURE);
+  }
   if (pusher == ParticlesPusher::leapfrog || pusher == ParticlesPusher::rk3) {
     const std::string time_integrator = pin->GetOrAddString("time", "integrator", "rk2");
     const std::string required = (pusher == ParticlesPusher::rk3) ? "rk3" : "rk2";
