@@ -478,7 +478,8 @@ void Driver::ExecuteTaskList(Mesh *pm, std::string tl, int stage) {
 void Driver::SolveGravity(Mesh *pm, int stage) {
   auto *pgrav = pm->pmb_pack->pgrav;
   if (pgrav == nullptr) return;
-  RunWithTiming(report_timing_, gravity_seconds_, [&]() {
+  const bool time_solve = report_timing_ && stage != MGGravityDriver::output_stage;
+  RunWithTiming(time_solve, gravity_seconds_, [&]() {
     pgrav->AssembleSource();
     pgrav->pmgd->Solve(this, stage);
   });
@@ -525,7 +526,6 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
   //---- Step 3.  Cycle through output Types and load data / write files.
   if (!res_flag) { // only write outputs at the beginning of the run
     WriteOutputs(pmesh, pin, pout, true);
-    gravity_seconds_ = 0.0;  // the reported timing window starts after initialization
   }
 
   //---- Step 4.  Initialize various counters, timers, etc.
@@ -661,6 +661,7 @@ void Driver::Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool wdfla
 //----------------------------------------------------------------------------------------
 //! Load scheduled outputs from the completed state, sharing one potential for the cycle.
 void Driver::WriteOutputs(Mesh *pm, ParameterInput *pin, Outputs *pout, bool initial) {
+  const bool time_outputs = report_timing_ && !initial;
   auto *pgrav = pm->pmb_pack->pgrav;
   DvceArray5D<Real> evolution_phi;
   for (auto &out : pout->pout_list) {
@@ -672,18 +673,24 @@ void Driver::WriteOutputs(Mesh *pm, ParameterInput *pin, Outputs *pout, bool ini
     if (!initial && !due) continue;
 
     if (out->requires_gravity && !evolution_phi.is_allocated()) {
-      // Start from the integrator's potential but keep its next initial guess intact.
-      evolution_phi = pgrav->phi;
-      pgrav->phi = Kokkos::create_mirror(DevMemSpace(), evolution_phi);
-      Kokkos::deep_copy(pgrav->phi, evolution_phi);
-      ExecuteTaskList(pm, "refresh_gravity", MGGravityDriver::output_stage);
+      RunWithTiming(time_outputs, output_gravity_seconds_, [&]() {
+        // Start from the integrator's potential but keep its next initial guess intact.
+        evolution_phi = pgrav->phi;
+        pgrav->phi = Kokkos::create_mirror(DevMemSpace(), evolution_phi);
+        Kokkos::deep_copy(pgrav->phi, evolution_phi);
+        ExecuteTaskList(pm, "refresh_gravity", MGGravityDriver::output_stage);
+      });
     }
-    RunWithTiming(report_timing_ && !initial, out->elapsed_seconds, [&]() {
+    RunWithTiming(time_outputs, out->elapsed_seconds, [&]() {
       out->LoadOutputData(pm);
       out->WriteOutputFile(pm, pin);
     });
   }
-  if (evolution_phi.is_allocated()) pgrav->phi = evolution_phi;
+  if (evolution_phi.is_allocated()) {
+    RunWithTiming(time_outputs, output_gravity_seconds_, [&]() {
+      pgrav->phi = evolution_phi;
+    });
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -771,7 +778,7 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
 void Driver::ReportTiming(const Outputs *pout, double elapsed,
                           std::uint64_t zonecycles) const {
   std::map<std::string, double> seconds_by_type;
-  double output_seconds = 0.0;
+  double output_seconds = output_gravity_seconds_;
   for (const auto &out : pout->pout_list) {
     seconds_by_type[out->out_params.file_type] += out->elapsed_seconds;
     output_seconds += out->elapsed_seconds;
@@ -786,6 +793,7 @@ void Driver::ReportTiming(const Outputs *pout, double elapsed,
   };
   row("gravity solve", gravity_seconds_);
   row("outputs", output_seconds);
+  if (output_gravity_seconds_ > 0.0) row("  gravity refresh", output_gravity_seconds_);
   for (const auto &entry : seconds_by_type) {
     row("  " + entry.first, entry.second);
   }
