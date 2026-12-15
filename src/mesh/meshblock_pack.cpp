@@ -299,7 +299,6 @@ TaskID MeshBlockPack::AssembleGravityTasks(ParameterInput *pin) {
   // meshes restrict before sending, then apply physical boundaries before prolongation.
   auto communicate = [this](TaskList &tasks, TaskID dependency) {
     TaskID send = tasks.AddTask([this](Driver *, int) {
-      pgrav->SaveFaceBoundaries();
       if (pmesh->multilevel) {
         pmesh->pmr->RestrictCC(pgrav->phi, pgrav->coarse_phi);
       }
@@ -316,7 +315,6 @@ TaskID MeshBlockPack::AssembleGravityTasks(ParameterInput *pin) {
         pbval_phi_->FillCoarseInBndryCC(pgrav->phi, pgrav->coarse_phi);
         pbval_phi_->ProlongateCC(pgrav->phi, pgrav->coarse_phi);
       }
-      pgrav->RestoreFaceBoundaries();
       return TaskStatus::complete;
     }, recv);
   };
