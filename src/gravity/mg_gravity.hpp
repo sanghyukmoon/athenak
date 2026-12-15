@@ -61,6 +61,7 @@ class MGGravityDriver : public MultigridDriver {
   ~MGGravityDriver();
 
   void CreateMeshblockMultigrids(MeshBlockPack *pmbp);
+  static constexpr int output_stage = 0;  // evolution and sink creation use RK stages >= 1
   void Solve(Driver *pdriver, int stage,
              Real dt = 0.0) final;
   void SetFourPiG(Real four_pi_G);

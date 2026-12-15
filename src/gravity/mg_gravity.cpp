@@ -244,6 +244,27 @@ void MGGravityDriver::Solve(Driver *pdriver, int stage, Real dt) {
   // Apply source mask (zero source outside mask_radius_)
   mglevels_->ApplyMask();
 
+  const bool for_output = stage == output_stage;
+  const int evolution_color = coffset_;
+  DvceArray5D<Real> evolution_finest;
+  DualArray5D<Real> evolution_root;
+  auto &root = mgroot_->GetCoarsestSolution();
+  if (for_output) {
+    // Full multigrid prolongates the retained coarsest root solution. Both its
+    // host and device copies can be read during transfer between levels.
+    evolution_root = root;
+    root = DualArray5D<Real>("output_root_phi", root.extent(0), root.extent(1),
+                             root.extent(2), root.extent(3), root.extent(4));
+    Kokkos::deep_copy(root.h_view, evolution_root.h_view);
+    Kokkos::deep_copy(root.d_view, evolution_root.d_view);
+    // A warm start reloads only active cells. A tolerance test can read the old
+    // ghost cells before any V-cycle, or return them when it takes zero iterations.
+    if (eps_ >= 0.0 || niter_ == 0) {
+      auto finest = mglevels_->GetCurrentData();
+      evolution_finest = Kokkos::create_mirror(DevMemSpace(), finest);
+      Kokkos::deep_copy(evolution_finest, finest);
+    }
+  }
   // With fmg_first_solve_only, full multigrid runs exactly when there is no usable
   // potential, whatever full_multigrid says: the first solve, a reallocated phi, or a
   // mesh change (AMR regrid or load balance; phi is not carried across either).  Every
@@ -273,12 +294,19 @@ void MGGravityDriver::Solve(Driver *pdriver, int stage, Real dt) {
   auto t_start = std::chrono::high_resolution_clock::now();
 
   if (use_fmg)
-    SolveFMG(pdriver);
+    SolveFMG(pdriver, for_output);
   else
-    SolveMG(pdriver);
+    SolveMG(pdriver, for_output);
 
   Kokkos::fence();
-  have_phi_ = true;
+  if (for_output) {
+    // V-cycles alternate their starting color. Output must leave the next evolution
+    // solve with the same color and first-solve decision it would otherwise use.
+    coffset_ = evolution_color;
+    root = evolution_root;
+  } else {
+    have_phi_ = true;
+  }
 
   if (fshowdef_ >= 1) {
     auto t_end = std::chrono::high_resolution_clock::now();
@@ -295,6 +323,9 @@ void MGGravityDriver::Solve(Driver *pdriver, int stage, Real dt) {
   }
 
   mglevels_->RetrieveResult(pmy_pack_->pgrav->phi, 0, indcs_.ng);
+  if (evolution_finest.is_allocated()) {
+    Kokkos::deep_copy(mglevels_->GetCurrentData(), evolution_finest);
+  }
 
   return;
 }

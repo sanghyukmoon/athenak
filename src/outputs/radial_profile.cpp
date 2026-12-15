@@ -113,6 +113,7 @@ const char *origin_names[] = {
 //----------------------------------------------------------------------------------------
 RadialProfileOutput::RadialProfileOutput(ParameterInput *pin, Mesh *pm,
                                        OutputParameters op) : BaseTypeOutput(pin, pm, op) {
+  requires_gravity = pm->pmb_pack->pgrav != nullptr;
   const auto &size = pm->mesh_size;
   const Real rmax_default = 0.5*std::min({size.x1max - size.x1min,
                                           size.x2max - size.x2min,

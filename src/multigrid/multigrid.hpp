@@ -242,6 +242,7 @@ class Multigrid {
   int GetSize() { return indcs_.nx1; }
   int GetGhostCells() { return ngh_; }
   Real GetRootDx() { return rdx_; }
+  auto &GetCoarsestSolution() { return u_[0]; }
   auto GetCurrentData() { return u_[current_level_].d_view; }
   auto GetCurrentSource() { return src_[current_level_].d_view; }
   auto GetCurrentOldData() { return uold_[current_level_].d_view; }
@@ -421,10 +422,10 @@ class MultigridDriver {
   void OneStepToFiner(Driver *pdriver,int nsmooth);
   void OneStepToCoarser(Driver *pdriver,int nsmooth);
   void SolveVCycle(Driver *pdriver,int npresmooth, int npostsmooth);
-  void SolveFMG(Driver *pdriver);
-  void SolveMG(Driver *pdriver);
+  void SolveFMG(Driver *pdriver, bool for_output);
+  void SolveMG(Driver *pdriver, bool for_output);
   void SolveFMGCoarser();
-  void SolveIterative(Driver *pdriver);
+  void SolveIterative(Driver *pdriver, bool for_output);
   void SolveIterativeFixedTimes(Driver *pdriver);
   void AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> tl);
   TaskStatus SendBoundary(Driver *pdrive, int stag);

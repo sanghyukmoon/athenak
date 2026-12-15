@@ -36,10 +36,10 @@
 namespace particles {
 //----------------------------------------------------------------------------------------
 //! \fn  void Particles::AssembleTasks
-//! \brief Adds hydro tasks to appropriate task lists used by time integrators.
-//! Called by MeshBlockPack::AddPhysics() function directly after Hydro constructor.
+//! \brief Add particle tasks to the stage and cycle task lists.
 
-void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> &tl) {
+void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> &tl,
+                              TaskID potential_ready) {
   TaskID none(0);
 
   const auto SendRecvParticles = [this](TaskList &tasks, TaskID dependency) {
@@ -70,58 +70,12 @@ void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> &
     // chain in "stagen" after Push.)
     id.csend = SendRecvParticles(*tl["before_timeintegrator"], id.setgid);
 
-    // Accumulate mass deposited in ghost cells into their owning blocks, then copy the
-    // completed densities back to neighboring ghost cells before solving for gravity.
-    const auto DepositMass = [this](TaskList &tasks, TaskID dependency) {
-      id.dm_irecv = tasks.AddTask(&Particles::DMeshInitRecv, this, dependency);
-      id.deposit = tasks.AddTask(&Particles::Deposit, this, id.dm_irecv);
-      id.flush = tasks.AddTask(&Particles::FlushDeposit, this, id.deposit);
-      id.dm_rest = tasks.AddTask(&Particles::DMeshRestrict, this, id.flush);
-      id.dm_send = tasks.AddTask(&Particles::DMeshSend, this, id.dm_rest);
-      id.dm_recv = tasks.AddTask(&Particles::DMeshRecv, this, id.dm_send);
-      id.dm_prol = tasks.AddTask(&Particles::DMeshProlongate, this, id.dm_recv);
-      return id.dm_prol;
-    };
-
-    const auto ExchangePotential = [this](TaskList &tasks, TaskID dependency) {
-      id.xphi_rest = tasks.AddTask(&Particles::XPhiRestrict, this, dependency);
-      id.xphi_send = tasks.AddTask(&Particles::XPhiSend, this, id.xphi_rest);
-      id.xphi_recv = tasks.AddTask(&Particles::XPhiRecv, this, id.xphi_send);
-      id.xphi_bcs = tasks.AddTask(&Particles::XPhiBCs, this, id.xphi_recv);
-      id.xphi_prol = tasks.AddTask(&Particles::XPhiProlongate, this, id.xphi_bcs);
-      return id.xphi_prol;
-    };
-
-    const auto ClearGravityBuffers = [this](TaskList &tasks, TaskID dependency) {
-      id.xphi_csend = tasks.AddTask(&Particles::XPhiClearSend, this, dependency);
-      id.xphi_crecv = tasks.AddTask(&Particles::XPhiClearRecv, this, id.xphi_csend);
-      id.dm_csend = tasks.AddTask(&Particles::DMeshClearSend, this, dependency);
-      id.dm_crecv = tasks.AddTask(&Particles::DMeshClearRecv, this, id.dm_csend);
-    };
-
     id.create = none;
     if (creation) {
-      // CreateSinks runs this list only when a cell exceeds the density threshold.
-      auto refresh = std::make_shared<TaskList>();
-      tl.emplace("sink_creation_gravity", refresh);
-      id.xphi_irecv = refresh->AddTask(&Particles::XPhiInitRecv, this, none);
-      TaskID deposited = DepositMass(*refresh, id.xphi_irecv);
-      TaskID solved = refresh->AddTask([this](Driver *driver, int stage) {
-        driver->SolveGravity(pmy_pack->pmesh, stage);
-        return TaskStatus::complete;
-      }, deposited);
-      TaskID refreshed = ExchangePotential(*refresh, solved);
-      ClearGravityBuffers(*refresh, refreshed);
-
       id.create = tl["after_timeintegrator"]->AddTask(&Particles::CreateSinks, this, none);
     }
-
-    // At each stage the driver solves after deposition. Exchange the new potential
-    // before gathering the force, which reads two ghost-cell layers.
-    DepositMass(*tl["before_stagen"], none);
-    id.xphi_irecv = tl["before_stagen"]->AddTask(&Particles::XPhiInitRecv, this, none);
-    TaskID exchanged = ExchangePotential(*tl["stagen"], none);
-    id.push = tl["stagen"]->AddTask(&Particles::Push, this, exchanged);
+    AddDepositTasks(*tl["before_stagen"], none);
+    id.push = tl["stagen"]->AddTask(&Particles::Push, this, potential_ready);
     // After the drift, re-bin by absolute position (not the incremental neighbour-based
     // SetNewPrtclGID, which mis-assigns PGID for particles crossing coarse-fine
     // boundaries under AMR). Particles that left every local block are assigned their
@@ -131,7 +85,7 @@ void Particles::AssembleTasks(std::map<std::string, std::shared_ptr<TaskList>> &
     // populated in SetGIDFromPosition); no-ops on a single rank
     id.csend = SendRecvParticles(*tl["stagen"], id.newgid);
 
-    ClearGravityBuffers(*tl["after_stagen"], none);
+    AddClearDepositTasks(*tl["after_stagen"], none);
 
     // Operator-split sink physics after the time integrator, ordered create -> merge ->
     // accrete. Creation and accretion follow their flags; merging always runs and
@@ -512,75 +466,21 @@ TaskStatus Particles::DMeshClearRecv(Driver *pdrive, int stage) {
 }
 
 //----------------------------------------------------------------------------------------
-//! The gravitational potential's halo exchange, as the standard task sequence
-//! (InitRecv -> Restrict -> Send -> Recv -> ApplyPhysicalBCs -> Prolongate -> Clear).
-//! GatherGravity reads phi two cells deep near MeshBlock boundaries while the multigrid
-//! leaves only mg_nghost layers valid, so phi needs this swap after every solve.
-//!
-//! Every step matters on a refined mesh: without the restriction coarse neighbours
-//! receive unrestricted data; without the physical-BC fill, phi ghosts at non-periodic
-//! domain boundaries are never written and the coarse fill/prolongation then consumes
-//! uninitialized memory at blocks adjacent to both a physical and a coarse-fine boundary
-//! (benign-looking zeros on CPU, ~1e252 on GPU, read by the gather as an enormous force).
-//!
-//! Each step is its own task, on this object's own buffers, for two reasons: Recv can
-//! report incomplete and be retried by the task list instead of spinning inside one call
-//! and stalling every other task on the rank mid-stage, and the exchange no longer shares
-//! buffers/requests with the particle-mesh deposit.
-
-TaskStatus Particles::XPhiInitRecv(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  return pbval_phi->InitRecv(1);
+//! Accumulate mass deposited in ghost cells into their owning blocks, then copy
+//! the completed particle density to neighboring ghost cells.
+TaskID Particles::AddDepositTasks(TaskList &tasks, TaskID dependency) {
+  dependency = tasks.AddTask(&Particles::DMeshInitRecv, this, dependency);
+  dependency = tasks.AddTask(&Particles::Deposit, this, dependency);
+  dependency = tasks.AddTask(&Particles::FlushDeposit, this, dependency);
+  dependency = tasks.AddTask(&Particles::DMeshRestrict, this, dependency);
+  dependency = tasks.AddTask(&Particles::DMeshSend, this, dependency);
+  dependency = tasks.AddTask(&Particles::DMeshRecv, this, dependency);
+  return tasks.AddTask(&Particles::DMeshProlongate, this, dependency);
 }
 
-TaskStatus Particles::XPhiRestrict(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  pmy_pack->pgrav->SaveFaceBoundaries();
-  // restrict the fine interior into the coarse buffer, so coarser neighbours are sent
-  // restricted data and the prolongation has a valid coarse source
-  if (pmy_pack->pmesh->multilevel) {
-    pmy_pack->pmesh->pmr->RestrictCC(pmy_pack->pgrav->phi, pmy_pack->pgrav->coarse_phi);
-  }
-  return TaskStatus::complete;
-}
-
-TaskStatus Particles::XPhiSend(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  return pbval_phi->PackAndSendCC(pmy_pack->pgrav->phi, pmy_pack->pgrav->coarse_phi);
-}
-
-TaskStatus Particles::XPhiRecv(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  return pbval_phi->RecvAndUnpackCC(pmy_pack->pgrav->phi, pmy_pack->pgrav->coarse_phi);
-}
-
-TaskStatus Particles::XPhiBCs(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  if (pmy_pack->pmesh->strictly_periodic) return TaskStatus::complete;
-  // HydroBCs is variable-agnostic (outflow = zero-gradient copy), which both initializes
-  // the memory and is an adequate extrapolation for the gather
-  pbval_phi->HydroBCs(pmy_pack, pbval_phi->u_in, pmy_pack->pgrav->phi);
-  return TaskStatus::complete;
-}
-
-TaskStatus Particles::XPhiProlongate(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  if (pmy_pack->pmesh->multilevel) {
-    pbval_phi->FillCoarseInBndryCC(pmy_pack->pgrav->phi, pmy_pack->pgrav->coarse_phi);
-    pbval_phi->ProlongateCC(pmy_pack->pgrav->phi, pmy_pack->pgrav->coarse_phi);
-  }
-  pmy_pack->pgrav->RestoreFaceBoundaries();
-  return TaskStatus::complete;
-}
-
-TaskStatus Particles::XPhiClearSend(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  return pbval_phi->ClearSend();
-}
-
-TaskStatus Particles::XPhiClearRecv(Driver *pdrive, int stage) {
-  if (pbval_phi == nullptr || pmy_pack->pgrav == nullptr) return TaskStatus::complete;
-  return pbval_phi->ClearRecv();
+void Particles::AddClearDepositTasks(TaskList &tasks, TaskID dependency) {
+  dependency = tasks.AddTask(&Particles::DMeshClearSend, this, dependency);
+  tasks.AddTask(&Particles::DMeshClearRecv, this, dependency);
 }
 
 //----------------------------------------------------------------------------------------

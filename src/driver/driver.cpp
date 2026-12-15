@@ -478,7 +478,8 @@ void Driver::ExecuteTaskList(Mesh *pm, std::string tl, int stage) {
 void Driver::SolveGravity(Mesh *pm, int stage) {
   auto *pgrav = pm->pmb_pack->pgrav;
   if (pgrav == nullptr) return;
-  RunWithTiming(report_timing_, gravity_seconds_, [&]() {
+  const bool time_solve = report_timing_ && stage != MGGravityDriver::output_stage;
+  RunWithTiming(time_solve, gravity_seconds_, [&]() {
     pgrav->AssembleSource();
     pgrav->pmgd->Solve(this, stage);
   });
@@ -524,10 +525,7 @@ void Driver::Initialize(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool re
 
   //---- Step 3.  Cycle through output Types and load data / write files.
   if (!res_flag) { // only write outputs at the beginning of the run
-    for (auto &out : pout->pout_list) {
-      out->LoadOutputData(pmesh);
-      out->WriteOutputFile(pmesh, pin);
-    }
+    WriteOutputs(pmesh, pin, pout, true);
   }
 
   //---- Step 4.  Initialize various counters, timers, etc.
@@ -643,21 +641,7 @@ void Driver::Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool wdfla
         pmesh->pgen->user_work_in_loop_func(pmesh);
       }
 
-      // Test for/make outputs
-      for (auto &out : pout->pout_list) {
-        // compare at floating point (32-bit) precision to reduce effect of round off
-        float time_32 = static_cast<float>(pmesh->time);
-        float next_32 = static_cast<float>(out->out_params.last_time+out->out_params.dt);
-        int &dcycle_ = out->out_params.dcycle;
-
-        if (((out->out_params.dt > 0.0) && (time_32 >= next_32)) ||
-            ((dcycle_ > 0) && ((pmesh->ncycle)%(dcycle_) == 0)) ) {
-          RunWithTiming(report_timing_, out->elapsed_seconds, [&]() {
-            out->LoadOutputData(pmesh);
-            out->WriteOutputFile(pmesh, pin);
-          });
-        }
-      }
+      WriteOutputs(pmesh, pin, pout, false);
 
       // AMR
       if (pmesh->adaptive) {pmesh->pmr->AdaptiveMeshRefinement(this, pin);}
@@ -672,6 +656,41 @@ void Driver::Execute(Mesh *pmesh, ParameterInput *pin, Outputs *pout, bool wdfla
     }  // end while
   }    // end of (time_evolution != tstatic) clause
   return;
+}
+
+//----------------------------------------------------------------------------------------
+//! Load scheduled outputs from the completed state, sharing one potential for the cycle.
+void Driver::WriteOutputs(Mesh *pm, ParameterInput *pin, Outputs *pout, bool initial) {
+  const bool time_outputs = report_timing_ && !initial;
+  auto *pgrav = pm->pmb_pack->pgrav;
+  DvceArray5D<Real> evolution_phi;
+  for (auto &out : pout->pout_list) {
+    const auto &op = out->out_params;
+    // Compare times in single precision as in the original output schedule.
+    bool due = (op.dt > 0.0 && static_cast<float>(pm->time) >=
+                                static_cast<float>(op.last_time + op.dt)) ||
+               (op.dcycle > 0 && pm->ncycle % op.dcycle == 0);
+    if (!initial && !due) continue;
+
+    if (out->requires_gravity && !evolution_phi.is_allocated()) {
+      RunWithTiming(time_outputs, output_gravity_seconds_, [&]() {
+        // Start from the integrator's potential but keep its next initial guess intact.
+        evolution_phi = pgrav->phi;
+        pgrav->phi = Kokkos::create_mirror(DevMemSpace(), evolution_phi);
+        Kokkos::deep_copy(pgrav->phi, evolution_phi);
+        ExecuteTaskList(pm, "refresh_gravity", MGGravityDriver::output_stage);
+      });
+    }
+    RunWithTiming(time_outputs, out->elapsed_seconds, [&]() {
+      out->LoadOutputData(pm);
+      out->WriteOutputFile(pm, pin);
+    });
+  }
+  if (evolution_phi.is_allocated()) {
+    RunWithTiming(time_outputs, output_gravity_seconds_, [&]() {
+      pgrav->phi = evolution_phi;
+    });
+  }
 }
 
 //----------------------------------------------------------------------------------------
@@ -759,7 +778,7 @@ void Driver::Finalize(Mesh *pmesh, ParameterInput *pin, Outputs *pout) {
 void Driver::ReportTiming(const Outputs *pout, double elapsed,
                           std::uint64_t zonecycles) const {
   std::map<std::string, double> seconds_by_type;
-  double output_seconds = 0.0;
+  double output_seconds = output_gravity_seconds_;
   for (const auto &out : pout->pout_list) {
     seconds_by_type[out->out_params.file_type] += out->elapsed_seconds;
     output_seconds += out->elapsed_seconds;
@@ -774,6 +793,7 @@ void Driver::ReportTiming(const Outputs *pout, double elapsed,
   };
   row("gravity solve", gravity_seconds_);
   row("outputs", output_seconds);
+  if (output_gravity_seconds_ > 0.0) row("  gravity refresh", output_gravity_seconds_);
   for (const auto &entry : seconds_by_type) {
     row("  " + entry.first, entry.second);
   }

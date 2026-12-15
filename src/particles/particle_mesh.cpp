@@ -54,9 +54,8 @@ ParticleMesh::ParticleMesh(MeshBlockPack *ppack, ParameterInput *pin, int nmesha
   Kokkos::realloc(nbad_, 1);
   Kokkos::deep_copy(nbad_, 0);
 
-  // Boundary-values object for dmesh: provides the buffers/MPI machinery for the future
-  // cross-rank flush path. The potential's halo exchange has its OWN object
-  // (Particles::pbval_phi): one boundary-values object per exchanged field.
+  // Communicate the deposited particle density. MeshBlockPack owns the separate
+  // buffers for the gravitational potential.
   pmbval = new MeshBoundaryValuesCC(ppack, pin, false);
   pmbval->InitializeBuffers(nmeshaux);
 
@@ -700,7 +699,7 @@ void ParticleMesh::FlushDepositBoundaries() {
   //   (2) SET THE PHYSICAL-BOUNDARY VALUE. A ghost outside the domain has no owning
   //       neighbour, so the forward exchange that follows never writes it. Zero is the
   //       correct particle density out there -- there are no particles outside the
-  //       domain -- which is why dmesh needs no equivalent of Particles::XPhiBCs.
+  //       domain.
   // RefreshGhosts* then overwrites every ghost that DOES have a neighbour with that
   // neighbour's interior value, so dmesh ends the step with the same invariant as u0.
   par_for("PMFlushZeroGhost", DevExeSpace(), 0, nmb-1, 0, nvar-1, 0, n3-1, 0, n2-1,

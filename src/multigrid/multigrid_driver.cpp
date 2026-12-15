@@ -723,12 +723,12 @@ void MultigridDriver::SolveVCycle(Driver *pdriver, int npresmooth, int npostsmoo
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn void MultigridDriver::SolveMG(Driver *pdriver)
+//! \fn void MultigridDriver::SolveMG(Driver *pdriver, bool for_output)
 //! \brief Multigrid (MG) solve using V-cycles
 
-void MultigridDriver::SolveMG(Driver *pdriver) {
+void MultigridDriver::SolveMG(Driver *pdriver, bool for_output) {
   if (eps_ >= 0.0) {
-    SolveIterative(pdriver);
+    SolveIterative(pdriver, for_output);
   } else {
     SolveIterativeFixedTimes(pdriver);
   }
@@ -736,10 +736,10 @@ void MultigridDriver::SolveMG(Driver *pdriver) {
 }
 
 //----------------------------------------------------------------------------------------
-//! \fn void MultigridDriver::SolveFMG(Driver *pdriver)
+//! \fn void MultigridDriver::SolveFMG(Driver *pdriver, bool for_output)
 //! \brief Full multigrid (FMG) solve using FAS and V-cycles
 
-void MultigridDriver::SolveFMG(Driver *pdriver) {
+void MultigridDriver::SolveFMG(Driver *pdriver, bool for_output) {
   int cycles = std::max(1, fmg_ncycle_);
   SolveFMGCoarser();
   while (current_level_ < ntotallevel_ - 1) {
@@ -755,7 +755,7 @@ void MultigridDriver::SolveFMG(Driver *pdriver) {
     pmg = mglevels_;
     SubtractAverage(MGVariable::u);
   }
-  SolveMG(pdriver);
+  SolveMG(pdriver, for_output);
   return;
 }
 
@@ -784,10 +784,10 @@ void MultigridDriver::SolveFMGCoarser() {
 
 
 //----------------------------------------------------------------------------------------
-//! \fn void MultigridDriver::SolveIterative(Driver *pdriver)
+//! \fn void MultigridDriver::SolveIterative(Driver *pdriver, bool for_output)
 //! \brief Solve iteratively until defect norm drops below eps_
 
-void MultigridDriver::SolveIterative(Driver *pdriver) {
+void MultigridDriver::SolveIterative(Driver *pdriver, bool for_output) {
   Real def = 0.0;
   for (int v = 0; v < nvar_; ++v) {
     def += CalculateDefectNorm(MGNormType::l2, v);
@@ -816,11 +816,16 @@ void MultigridDriver::SolveIterative(Driver *pdriver) {
     ++n;
     if (n >= 40) {
       if (global_variable::my_rank == 0) {
-        std::cout << "### FATAL ERROR in MultigridDriver::SolveIterative" << std::endl
-                  << "Failed to converge after " << n << " iterations (defect = "
+        if (for_output) {
+          std::cout << "### WARNING: writing output with an unconverged gravitational "
+                       "potential at cycle " << pmy_mesh_->ncycle << std::endl;
+        } else {
+          std::cout << "### FATAL ERROR in MultigridDriver::SolveIterative" << std::endl;
+        }
+        std::cout << "Failed to converge after " << n << " iterations (defect = "
                   << def << ", threshold = " << eps_ << ")" << std::endl;
       }
-      pdriver->nlim = pmy_mesh_->ncycle;
+      if (!for_output) pdriver->nlim = pmy_mesh_->ncycle;
       break;
     }
   }
