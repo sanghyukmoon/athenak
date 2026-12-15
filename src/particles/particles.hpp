@@ -33,15 +33,6 @@ enum class ParticleType {cosmic_ray, sink};
 
 struct ParticlesTaskIDs {
   TaskID setgid;
-  TaskID deposit;
-  TaskID flush;
-  // forward ghost exchange of the particle-mesh deposit (the "inbox" half; see
-  // ParticleMesh::RefreshGhosts*)
-  TaskID dm_irecv;
-  TaskID dm_rest;
-  TaskID dm_send;
-  TaskID dm_recv;
-  TaskID dm_csend;
   TaskID push;
   TaskID merge;
   TaskID accrete;

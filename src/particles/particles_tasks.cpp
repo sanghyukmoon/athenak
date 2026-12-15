@@ -469,18 +469,18 @@ TaskStatus Particles::DMeshClearRecv(Driver *pdrive, int stage) {
 //! Accumulate mass deposited in ghost cells into their owning blocks, then copy
 //! the completed particle density to neighboring ghost cells.
 TaskID Particles::AddDepositTasks(TaskList &tasks, TaskID dependency) {
-  id.dm_irecv = tasks.AddTask(&Particles::DMeshInitRecv, this, dependency);
-  id.deposit = tasks.AddTask(&Particles::Deposit, this, id.dm_irecv);
-  id.flush = tasks.AddTask(&Particles::FlushDeposit, this, id.deposit);
-  id.dm_rest = tasks.AddTask(&Particles::DMeshRestrict, this, id.flush);
-  id.dm_send = tasks.AddTask(&Particles::DMeshSend, this, id.dm_rest);
-  id.dm_recv = tasks.AddTask(&Particles::DMeshRecv, this, id.dm_send);
-  return tasks.AddTask(&Particles::DMeshProlongate, this, id.dm_recv);
+  dependency = tasks.AddTask(&Particles::DMeshInitRecv, this, dependency);
+  dependency = tasks.AddTask(&Particles::Deposit, this, dependency);
+  dependency = tasks.AddTask(&Particles::FlushDeposit, this, dependency);
+  dependency = tasks.AddTask(&Particles::DMeshRestrict, this, dependency);
+  dependency = tasks.AddTask(&Particles::DMeshSend, this, dependency);
+  dependency = tasks.AddTask(&Particles::DMeshRecv, this, dependency);
+  return tasks.AddTask(&Particles::DMeshProlongate, this, dependency);
 }
 
 void Particles::AddClearDepositTasks(TaskList &tasks, TaskID dependency) {
-  id.dm_csend = tasks.AddTask(&Particles::DMeshClearSend, this, dependency);
-  tasks.AddTask(&Particles::DMeshClearRecv, this, id.dm_csend);
+  dependency = tasks.AddTask(&Particles::DMeshClearSend, this, dependency);
+  tasks.AddTask(&Particles::DMeshClearRecv, this, dependency);
 }
 
 //----------------------------------------------------------------------------------------
