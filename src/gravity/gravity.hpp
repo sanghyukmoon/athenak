@@ -59,12 +59,8 @@ class Gravity {
   Real four_pi_G;
   bool output_defect;
   bool fill_ghost;
-  // Opt-in post-solve exchange preserving MG fine/coarse face gradients.
-  bool moon_exchange;
   MGGravityDriver *pmgd;
   MGGravity *pmg;
-  void SaveFaceBoundaries();
-  void RestoreFaceBoundaries();
 
   // Push model: a gravitating module registers its density contribution once at
   // setup; AssembleSource() then sums all contributions into `rho` before each solve.
@@ -74,7 +70,6 @@ class Gravity {
   friend class MGGravityDriver;
 
  private:
-  DvceArray5D<Real> fbuf_[6];
   std::vector<GravSourceDensity> source_terms_;
 };
 }  // namespace gravity
